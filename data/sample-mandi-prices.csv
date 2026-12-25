@@ -1,0 +1,11 @@
+produce_name,district,price_date,min_price,modal_price,max_price
+Tomato,Guntur,2026-12-25,20,26,32
+Onion,Kurnool,2026-12-25,18,22,28
+Rice,Krishna,2026-12-25,2200,2450,2700
+Red Chilli,Guntur,2026-12-25,160,185,210
+Cotton,Warangal,2026-12-25,6500,6900,7200
+Tomato,Guntur,2026-12-25,25,20,30
+UnknownCrop,Guntur,2026-12-25,10,15,20
+Onion,Nalgonda,bad-date,15,20,25
+Rice,Nizamabad,2026-12-25,-100,2000,2500
+BadRowMissingCols,Guntur,2026-12-25
