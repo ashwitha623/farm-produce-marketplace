@@ -1,9 +1,10 @@
-const { get, all, run } = require('../config/db');
+const Farmer = require('../models/Farmer');
+const User = require('../models/User');
+const Lot = require('../models/Lot');
 const {
   PHONE_REGEX,
   isNonEmptyString,
-  isPositiveInt,
-  parseIdParam,
+  ensureObjectId,
   throwIfErrors,
 } = require('../middleware/validate');
 const {
@@ -15,26 +16,19 @@ const { sendSuccess } = require('../utils/response');
 
 async function getAllFarmers(req, res, next) {
   try {
-    const farmers = await all(
-      `SELECT
-         f.id,
-         f.user_id,
-         u.name AS owner_name,
-         u.email,
-         f.farm_name,
-         f.district,
-         f.village,
-         f.phone,
-         f.created_at,
-         COUNT(l.id) AS lot_count
-       FROM farmers f
-       JOIN users u ON u.id = f.user_id
-       LEFT JOIN lots l ON l.farmer_id = f.id
-       GROUP BY f.id
-       ORDER BY f.id DESC`
+    const farmers = await Farmer.find()
+      .populate('user', 'name email role')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const withCounts = await Promise.all(
+      farmers.map(async (farmer) => {
+        const lotCount = await Lot.countDocuments({ farmer: farmer._id });
+        return { ...farmer, lotCount };
+      })
     );
 
-    return sendSuccess(res, 200, 'Farmers fetched successfully.', farmers);
+    return sendSuccess(res, 200, 'Farmers fetched successfully.', withCounts);
   } catch (err) {
     next(err);
   }
@@ -42,24 +36,8 @@ async function getAllFarmers(req, res, next) {
 
 async function getFarmerById(req, res, next) {
   try {
-    const id = parseIdParam(req.params.id, 'farmer ID');
-    const farmer = await get(
-      `SELECT
-         f.id,
-         f.user_id,
-         u.name AS owner_name,
-         u.email,
-         f.farm_name,
-         f.district,
-         f.village,
-         f.phone,
-         f.created_at
-       FROM farmers f
-       JOIN users u ON u.id = f.user_id
-       WHERE f.id = ?`,
-      [id]
-    );
-
+    const id = ensureObjectId(req.params.id, 'farmer ID');
+    const farmer = await Farmer.findById(id).populate('user', 'name email role');
     if (!farmer) {
       throw new AppError('Farmer not found.', 404);
     }
@@ -75,10 +53,10 @@ async function createFarmer(req, res, next) {
     const { userId, farmName, district, village = null, phone } = req.body || {};
     const errors = [];
 
-    const targetUserId = req.user.role === 'admin' && userId !== undefined ? Number(userId) : req.user.id;
-    if (!isPositiveInt(targetUserId)) {
-      errors.push('userId must be a positive integer.');
-    }
+    const targetUserId =
+      req.user.role === 'admin' && userId !== undefined ? String(userId) : req.user.id;
+    ensureObjectId(targetUserId, 'userId');
+
     if (!isNonEmptyString(farmName, 2)) {
       errors.push('farmName must be at least 2 characters.');
     }
@@ -93,7 +71,7 @@ async function createFarmer(req, res, next) {
     }
     throwIfErrors(errors);
 
-    const targetUser = await get('SELECT id, role FROM users WHERE id = ?', [targetUserId]);
+    const targetUser = await User.findById(targetUserId);
     if (!targetUser) {
       throw new AppError('Target user not found.', 404);
     }
@@ -101,25 +79,21 @@ async function createFarmer(req, res, next) {
       throw new AppError('Farmer profile can only be linked to a user with role "farmer".', 400);
     }
 
-    const existing = await get('SELECT id FROM farmers WHERE user_id = ?', [targetUserId]);
+    const existing = await Farmer.findOne({ user: targetUserId });
     if (existing) {
       throw new AppError('Farmer profile already exists for this user.', 409);
     }
 
-    const result = await run(
-      'INSERT INTO farmers (user_id, farm_name, district, village, phone) VALUES (?, ?, ?, ?, ?)',
-      [targetUserId, farmName.trim(), district.trim(), village ? village.trim() : null, phone.trim()]
-    );
+    const created = await Farmer.create({
+      user: targetUserId,
+      farmName: farmName.trim(),
+      district: district.trim(),
+      village: village ? village.trim() : null,
+      phone: phone.trim(),
+    });
 
-    const created = await get(
-      `SELECT f.id, f.user_id, u.name AS owner_name, u.email, f.farm_name, f.district, f.village, f.phone, f.created_at
-       FROM farmers f
-       JOIN users u ON u.id = f.user_id
-       WHERE f.id = ?`,
-      [result.id]
-    );
-
-    return sendSuccess(res, 201, 'Farmer profile created successfully.', created);
+    const populated = await Farmer.findById(created._id).populate('user', 'name email role');
+    return sendSuccess(res, 201, 'Farmer profile created successfully.', populated);
   } catch (err) {
     next(err);
   }
@@ -127,53 +101,26 @@ async function createFarmer(req, res, next) {
 
 async function updateFarmer(req, res, next) {
   try {
-    const id = parseIdParam(req.params.id, 'farmer ID');
-    const farmer = await get('SELECT * FROM farmers WHERE id = ?', [id]);
+    const id = ensureObjectId(req.params.id, 'farmer ID');
+    const farmer = await Farmer.findById(id);
     if (!farmer) {
       throw new AppError('Farmer not found.', 404);
     }
 
-    if (req.user.role !== 'admin' && farmer.user_id !== req.user.id) {
+    if (req.user.role !== 'admin' && farmer.user.toString() !== req.user.id) {
       throw new AppError('You can only update your own farmer profile.', 403);
     }
 
     const { farmName, district, village, phone } = req.body || {};
-    const errors = [];
+    if (farmName !== undefined) farmer.farmName = farmName;
+    if (district !== undefined) farmer.district = district;
+    if (village !== undefined) farmer.village = village ? village.trim() : null;
+    if (phone !== undefined) farmer.phone = phone;
 
-    if (farmName !== undefined && !isNonEmptyString(farmName, 2)) {
-      errors.push('farmName must be at least 2 characters.');
-    }
-    if (district !== undefined && !isNonEmptyString(district, 2)) {
-      errors.push('district must be at least 2 characters.');
-    }
-    if (village !== undefined && village !== null && village !== '' && !isNonEmptyString(village, 2)) {
-      errors.push('village must be at least 2 characters when provided.');
-    }
-    if (phone !== undefined && (typeof phone !== 'string' || !PHONE_REGEX.test(phone.trim()))) {
-      errors.push('phone must contain 10 to 15 digits.');
-    }
-    throwIfErrors(errors);
+    await farmer.save();
 
-    const nextFarmName = farmName !== undefined ? farmName.trim() : farmer.farm_name;
-    const nextDistrict = district !== undefined ? district.trim() : farmer.district;
-    const nextVillage =
-      village === undefined ? farmer.village : village ? village.trim() : null;
-    const nextPhone = phone !== undefined ? phone.trim() : farmer.phone;
-
-    await run(
-      'UPDATE farmers SET farm_name = ?, district = ?, village = ?, phone = ? WHERE id = ?',
-      [nextFarmName, nextDistrict, nextVillage, nextPhone, id]
-    );
-
-    const updated = await get(
-      `SELECT f.id, f.user_id, u.name AS owner_name, u.email, f.farm_name, f.district, f.village, f.phone, f.created_at
-       FROM farmers f
-       JOIN users u ON u.id = f.user_id
-       WHERE f.id = ?`,
-      [id]
-    );
-
-    return sendSuccess(res, 200, 'Farmer profile updated successfully.', updated);
+    const populated = await Farmer.findById(farmer._id).populate('user', 'name email role');
+    return sendSuccess(res, 200, 'Farmer profile updated successfully.', populated);
   } catch (err) {
     next(err);
   }
@@ -181,17 +128,22 @@ async function updateFarmer(req, res, next) {
 
 async function deleteFarmer(req, res, next) {
   try {
-    const id = parseIdParam(req.params.id, 'farmer ID');
-    const farmer = await get('SELECT id, user_id FROM farmers WHERE id = ?', [id]);
+    const id = ensureObjectId(req.params.id, 'farmer ID');
+    const farmer = await Farmer.findById(id);
     if (!farmer) {
       throw new AppError('Farmer not found.', 404);
     }
 
-    if (req.user.role !== 'admin' && farmer.user_id !== req.user.id) {
+    if (req.user.role !== 'admin' && farmer.user.toString() !== req.user.id) {
       throw new AppError('You can only delete your own farmer profile.', 403);
     }
 
-    await run('DELETE FROM farmers WHERE id = ?', [id]);
+    const lotCount = await Lot.countDocuments({ farmer: farmer._id });
+    if (lotCount > 0) {
+      throw new AppError('Cannot delete farmer profile while harvest lots exist.', 409);
+    }
+
+    await Farmer.findByIdAndDelete(id);
     return res.status(204).send();
   } catch (err) {
     next(err);
@@ -200,13 +152,13 @@ async function deleteFarmer(req, res, next) {
 
 async function createFarmerSalesStatement(req, res, next) {
   try {
-    const id = parseIdParam(req.params.id, 'farmer ID');
-    const farmer = await get('SELECT id, user_id FROM farmers WHERE id = ?', [id]);
+    const id = ensureObjectId(req.params.id, 'farmer ID');
+    const farmer = await Farmer.findById(id);
     if (!farmer) {
       throw new AppError('Farmer not found.', 404);
     }
 
-    if (req.user.role !== 'admin' && farmer.user_id !== req.user.id) {
+    if (req.user.role !== 'admin' && farmer.user.toString() !== req.user.id) {
       throw new AppError('You can only generate your own sales statement.', 403);
     }
 
@@ -219,13 +171,13 @@ async function createFarmerSalesStatement(req, res, next) {
 
 async function getFarmerSalesStatement(req, res, next) {
   try {
-    const id = parseIdParam(req.params.id, 'farmer ID');
-    const farmer = await get('SELECT id, user_id FROM farmers WHERE id = ?', [id]);
+    const id = ensureObjectId(req.params.id, 'farmer ID');
+    const farmer = await Farmer.findById(id);
     if (!farmer) {
       throw new AppError('Farmer not found.', 404);
     }
 
-    if (req.user.role !== 'admin' && farmer.user_id !== req.user.id) {
+    if (req.user.role !== 'admin' && farmer.user.toString() !== req.user.id) {
       throw new AppError('You can only view your own sales statement.', 403);
     }
 

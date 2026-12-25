@@ -6,7 +6,6 @@ function notFoundHandler(req, res) {
 }
 
 function errorHandler(err, req, res, next) {
-  // Handle malformed JSON bodies cleanly
   if (err.type === 'entity.parse.failed') {
     return sendError(res, 400, 'Invalid JSON payload.');
   }
@@ -15,27 +14,33 @@ function errorHandler(err, req, res, next) {
   let message = err.message || 'Internal server error.';
   let errors = err.errors || null;
 
-  // Map common SQLite constraint errors to clean HTTP codes
-  if (err.code === 'SQLITE_CONSTRAINT') {
-    if (message.includes('UNIQUE')) {
-      statusCode = 409;
-      message = 'A record with this unique value already exists.';
-    } else if (message.includes('FOREIGN KEY')) {
-      statusCode = 409;
-      message = 'Operation violates a related record constraint.';
-    } else {
-      statusCode = 400;
-      message = 'Database constraint validation failed.';
-    }
+  // Mongoose invalid ObjectId cast error
+  if (err.name === 'CastError') {
+    statusCode = 400;
+    message = `Invalid ${err.path}: ${err.value}.`;
+    errors = null;
   }
 
-  // Log server errors (and unexpected errors) asynchronously to file
-  if (statusCode >= 500 || !err.isOperational) {
+  // Mongoose schema validation error
+  if (err.name === 'ValidationError') {
+    statusCode = 400;
+    message = 'Validation failed.';
+    errors = Object.values(err.errors).map((e) => e.message);
+  }
+
+  // MongoDB duplicate key error
+  if (err.code === 11000) {
+    statusCode = 409;
+    const fields = Object.keys(err.keyPattern || {}).join(', ');
+    message = fields
+      ? `A record with this ${fields} already exists.`
+      : 'A record with this unique value already exists.';
+    errors = null;
+  }
+
+  if (statusCode >= 500 && !err.isOperational) {
     logErrorToFile(err, req);
     console.error(`[ERROR] ${req.method} ${req.originalUrl}:`, err.message);
-  }
-
-  if (statusCode === 500 && !err.isOperational) {
     message = 'Internal server error.';
     errors = null;
   }

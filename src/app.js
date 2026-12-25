@@ -17,7 +17,7 @@ app.use(requestLogger);
 
 app.get('/api/health', (req, res) => {
   return sendSuccess(res, 200, 'Farm Produce Marketplace API is running.', {
-    phase: 'v1-sqlite',
+    phase: 'v2-mongodb',
     timestamp: new Date().toISOString(),
   });
 });

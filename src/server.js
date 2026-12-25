@@ -1,18 +1,18 @@
 const config = require('./config/env');
-const { initDb, closeDb } = require('./config/db');
+const { connectDb, disconnectDb } = require('./config/db');
 const app = require('./app');
 
 async function startServer() {
-  await initDb();
+  await connectDb();
 
   const server = app.listen(config.port, () => {
-    console.log(`Server running on http://localhost:${config.port} (Phase 1: SQLite)`);
+    console.log(`Server running on http://localhost:${config.port} (Phase 2: MongoDB)`);
   });
 
   const shutdown = async () => {
     console.log('\nShutting down gracefully...');
     server.close(async () => {
-      await closeDb();
+      await disconnectDb();
       process.exit(0);
     });
   };

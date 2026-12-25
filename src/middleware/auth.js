@@ -1,6 +1,6 @@
 const jwt = require('jsonwebtoken');
 const config = require('../config/env');
-const { get } = require('../config/db');
+const User = require('../models/User');
 const AppError = require('../utils/AppError');
 
 async function authenticate(req, res, next) {
@@ -16,16 +16,18 @@ async function authenticate(req, res, next) {
     }
 
     const decoded = jwt.verify(token, config.jwtSecret);
-    const user = await get(
-      'SELECT id, name, email, role FROM users WHERE id = ?',
-      [decoded.sub]
-    );
+    const user = await User.findById(decoded.sub).select('name email role');
 
     if (!user) {
       throw new AppError('User belonging to this token no longer exists.', 401);
     }
 
-    req.user = user;
+    req.user = {
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      role: user.role,
+    };
     next();
   } catch (err) {
     if (err.name === 'TokenExpiredError') {

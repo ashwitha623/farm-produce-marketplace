@@ -1,7 +1,9 @@
 const fs = require('fs/promises');
 const path = require('path');
 const config = require('../config/env');
-const { get, all } = require('../config/db');
+const Farmer = require('../models/Farmer');
+const Lot = require('../models/Lot');
+const Order = require('../models/Order');
 const AppError = require('../utils/AppError');
 
 function getStatementPath(farmerId) {
@@ -13,53 +15,37 @@ function getStatementPath(farmerId) {
 }
 
 async function generateSalesStatement(farmerId) {
-  const farmer = await get(
-    `SELECT f.id, f.farm_name, f.district, f.village, f.phone, u.name AS owner_name, u.email
-     FROM farmers f
-     JOIN users u ON u.id = f.user_id
-     WHERE f.id = ?`,
-    [farmerId]
-  );
-
+  const farmer = await Farmer.findById(farmerId).populate('user', 'name email');
   if (!farmer) {
     throw new AppError('Farmer not found.', 404);
   }
 
-  const orders = await all(
-    `SELECT
-       o.id AS order_id,
-       o.quantity,
-       o.unit_price,
-       o.total_amount,
-       o.status,
-       o.created_at,
-       p.name AS produce_name,
-       p.unit,
-       l.quality_grade,
-       bu.name AS buyer_name
-     FROM orders o
-     JOIN lots l ON l.id = o.lot_id
-     JOIN produce_types p ON p.id = l.produce_type_id
-     JOIN users bu ON bu.id = o.buyer_id
-     WHERE l.farmer_id = ?
-     ORDER BY o.created_at DESC`,
-    [farmerId]
-  );
+  const farmerLots = await Lot.find({ farmer: farmer._id }).select('_id');
+  const lotIds = farmerLots.map((lot) => lot._id);
+
+  const orders = await Order.find({ lot: { $in: lotIds } })
+    .populate({
+      path: 'lot',
+      select: 'qualityGrade produceType',
+      populate: { path: 'produceType', select: 'name unit' },
+    })
+    .populate('buyer', 'name email')
+    .sort({ createdAt: -1 });
 
   const nonCancelledOrders = orders.filter((o) => o.status !== 'cancelled');
-  const totalRevenue = nonCancelledOrders.reduce((sum, o) => sum + Number(o.total_amount), 0);
+  const totalRevenue = nonCancelledOrders.reduce((sum, o) => sum + Number(o.totalAmount), 0);
   const completedRevenue = orders
     .filter((o) => o.status === 'completed')
-    .reduce((sum, o) => sum + Number(o.total_amount), 0);
+    .reduce((sum, o) => sum + Number(o.totalAmount), 0);
 
   const lines = [
     '====================================================================',
     '               FARM PRODUCE MARKETPLACE - SALES STATEMENT',
     '====================================================================',
     `Generated At : ${new Date().toISOString()}`,
-    `Farmer ID    : ${farmer.id}`,
-    `Farmer Name  : ${farmer.owner_name} (${farmer.email})`,
-    `Farm Name    : ${farmer.farm_name}`,
+    `Farmer ID    : ${farmer._id}`,
+    `Farmer Name  : ${farmer.user.name} (${farmer.user.email})`,
+    `Farm Name    : ${farmer.farmName}`,
     `Location     : ${farmer.village ? `${farmer.village}, ` : ''}${farmer.district}`,
     `Phone        : ${farmer.phone}`,
     '--------------------------------------------------------------------',
@@ -74,10 +60,16 @@ async function generateSalesStatement(farmerId) {
     lines.push('  No orders recorded for this farmer yet.');
   } else {
     for (const o of orders) {
+      const produceName = o.lot && o.lot.produceType ? o.lot.produceType.name : 'Produce';
+      const unit = o.lot && o.lot.produceType ? o.lot.produceType.unit : 'unit';
+      const grade = o.lot ? o.lot.qualityGrade : '-';
+      const buyerName = o.buyer ? o.buyer.name : 'Buyer';
+      const created = o.createdAt ? o.createdAt.toISOString() : '';
+
       lines.push(
-        `  #${o.order_id} | ${o.created_at} | ${o.produce_name} (Grade ${o.quality_grade}) | ` +
-          `${o.quantity} ${o.unit} x ${o.unit_price} = INR ${Number(o.total_amount).toFixed(2)} | ` +
-          `Buyer: ${o.buyer_name} | Status: ${o.status.toUpperCase()}`
+        `  #${o._id} | ${created} | ${produceName} (Grade ${grade}) | ` +
+          `${o.quantity} ${unit} x ${o.unitPrice} = INR ${Number(o.totalAmount).toFixed(2)} | ` +
+          `Buyer: ${buyerName} | Status: ${o.status.toUpperCase()}`
       );
     }
   }
@@ -86,7 +78,7 @@ async function generateSalesStatement(farmerId) {
   const content = lines.join('\n') + '\n';
 
   await fs.mkdir(config.paths.statementsDir, { recursive: true });
-  const { fileName, filePath } = getStatementPath(farmerId);
+  const { fileName, filePath } = getStatementPath(farmer._id);
   await fs.writeFile(filePath, content, 'utf8');
 
   const byteSize = Buffer.byteLength(content, 'utf8');

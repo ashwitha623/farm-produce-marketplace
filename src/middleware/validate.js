@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const AppError = require('../utils/AppError');
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -18,16 +19,15 @@ function isPositiveNumber(value) {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
-function isPositiveInt(value) {
-  return Number.isInteger(value) && value > 0;
+function ensureObjectId(id, label = 'ID') {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    throw new AppError(`Invalid ${label}. Must be a valid MongoDB ObjectId.`, 400);
+  }
+  return id;
 }
 
-function parseIdParam(rawId, label = 'ID') {
-  const num = Number(rawId);
-  if (!Number.isInteger(num) || num <= 0) {
-    throw new AppError(`Invalid ${label}. Must be a positive integer.`, 400);
-  }
-  return num;
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function throwIfErrors(errors) {
@@ -43,7 +43,7 @@ module.exports = {
   isNonEmptyString,
   isValidDate,
   isPositiveNumber,
-  isPositiveInt,
-  parseIdParam,
+  ensureObjectId,
+  escapeRegex,
   throwIfErrors,
 };
