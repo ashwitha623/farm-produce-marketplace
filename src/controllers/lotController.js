@@ -1,9 +1,11 @@
-const { get, all, run } = require('../config/db');
+const Lot = require('../models/Lot');
+const Farmer = require('../models/Farmer');
+const ProduceType = require('../models/ProduceType');
 const {
   isValidDate,
   isPositiveNumber,
-  isPositiveInt,
-  parseIdParam,
+  ensureObjectId,
+  escapeRegex,
   throwIfErrors,
 } = require('../middleware/validate');
 const AppError = require('../utils/AppError');
@@ -12,6 +14,12 @@ const { sendSuccess } = require('../utils/response');
 const ALLOWED_GRADES = ['A', 'B', 'C'];
 const ALLOWED_STATUSES = ['available', 'sold_out', 'withdrawn'];
 
+/**
+ * M9 Query API: GET /api/lots
+ * Supports case-insensitive produce name search, district, qualityGrade, status,
+ * price range (minPrice, maxPrice), sortBy (price | harvestDate), order (asc | desc),
+ * and pagination (page, limit) — all together.
+ */
 async function getAllLots(req, res, next) {
   try {
     const {
@@ -27,102 +35,85 @@ async function getAllLots(req, res, next) {
       limit = '10',
     } = req.query;
 
-    const where = [];
-    const params = [];
+    const filter = {};
 
+    // Case-insensitive search on produce name
     if (search && search.trim()) {
-      where.push('LOWER(p.name) LIKE LOWER(?)');
-      params.push(`%${search.trim()}%`);
+      const matchingProduces = await ProduceType.find({
+        name: { $regex: escapeRegex(search.trim()), $options: 'i' },
+      }).select('_id');
+      filter.produceType = { $in: matchingProduces.map((p) => p._id) };
     }
+
+    // Case-insensitive filter on farmer's district
     if (district && district.trim()) {
-      where.push('LOWER(f.district) = LOWER(?)');
-      params.push(district.trim());
+      const matchingFarmers = await Farmer.find({
+        district: { $regex: `^${escapeRegex(district.trim())}$`, $options: 'i' },
+      }).select('_id');
+      filter.farmer = { $in: matchingFarmers.map((f) => f._id) };
     }
+
     if (qualityGrade) {
       const grade = qualityGrade.toUpperCase();
       if (!ALLOWED_GRADES.includes(grade)) {
         throw new AppError('qualityGrade must be A, B, or C.', 400);
       }
-      where.push('l.quality_grade = ?');
-      params.push(grade);
+      filter.qualityGrade = grade;
     }
+
     if (status) {
       if (!ALLOWED_STATUSES.includes(status)) {
         throw new AppError(`status must be one of: ${ALLOWED_STATUSES.join(', ')}.`, 400);
       }
-      where.push('l.status = ?');
-      params.push(status);
-    }
-    if (minPrice !== undefined && minPrice !== '') {
-      const min = Number(minPrice);
-      if (!Number.isFinite(min) || min < 0) {
-        throw new AppError('minPrice must be a non-negative number.', 400);
-      }
-      where.push('l.price_per_unit >= ?');
-      params.push(min);
-    }
-    if (maxPrice !== undefined && maxPrice !== '') {
-      const max = Number(maxPrice);
-      if (!Number.isFinite(max) || max < 0) {
-        throw new AppError('maxPrice must be a non-negative number.', 400);
-      }
-      where.push('l.price_per_unit <= ?');
-      params.push(max);
+      filter.status = status;
     }
 
-    const sortColumnMap = {
-      price: 'l.price_per_unit',
-      harvestDate: 'l.harvest_date',
+    if ((minPrice !== undefined && minPrice !== '') || (maxPrice !== undefined && maxPrice !== '')) {
+      filter.pricePerUnit = {};
+      if (minPrice !== undefined && minPrice !== '') {
+        const min = Number(minPrice);
+        if (!Number.isFinite(min) || min < 0) {
+          throw new AppError('minPrice must be a non-negative number.', 400);
+        }
+        filter.pricePerUnit.$gte = min;
+      }
+      if (maxPrice !== undefined && maxPrice !== '') {
+        const max = Number(maxPrice);
+        if (!Number.isFinite(max) || max < 0) {
+          throw new AppError('maxPrice must be a non-negative number.', 400);
+        }
+        filter.pricePerUnit.$lte = max;
+      }
+    }
+
+    const sortFieldMap = {
+      price: 'pricePerUnit',
+      harvestDate: 'harvestDate',
     };
-    const sortColumn = sortColumnMap[sortBy];
-    if (!sortColumn) {
+    const sortField = sortFieldMap[sortBy];
+    if (!sortField) {
       throw new AppError('sortBy must be "price" or "harvestDate".', 400);
     }
-    const sortDirection = order.toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+    const sortDir = order.toLowerCase() === 'asc' ? 1 : -1;
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
-    const offset = (pageNum - 1) * limitNum;
+    const skip = (pageNum - 1) * limitNum;
 
-    const whereClause = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const [total, lots] = await Promise.all([
+      Lot.countDocuments(filter),
+      Lot.find(filter)
+        .populate({
+          path: 'farmer',
+          select: 'farmName district village phone user',
+          populate: { path: 'user', select: 'name email' },
+        })
+        .populate('produceType', 'name category unit')
+        .sort({ [sortField]: sortDir, _id: -1 })
+        .skip(skip)
+        .limit(limitNum),
+    ]);
 
-    const countRow = await get(
-      `SELECT COUNT(*) AS total
-       FROM lots l
-       JOIN farmers f ON f.id = l.farmer_id
-       JOIN produce_types p ON p.id = l.produce_type_id
-       ${whereClause}`,
-      params
-    );
-
-    const lots = await all(
-      `SELECT
-         l.id,
-         l.farmer_id,
-         f.farm_name,
-         f.district,
-         u.name AS farmer_name,
-         l.produce_type_id,
-         p.name AS produce_name,
-         p.category AS produce_category,
-         p.unit,
-         l.quality_grade,
-         l.quantity,
-         l.price_per_unit,
-         l.harvest_date,
-         l.status,
-         l.created_at
-       FROM lots l
-       JOIN farmers f ON f.id = l.farmer_id
-       JOIN users u ON u.id = f.user_id
-       JOIN produce_types p ON p.id = l.produce_type_id
-       ${whereClause}
-       ORDER BY ${sortColumn} ${sortDirection}, l.id DESC
-       LIMIT ? OFFSET ?`,
-      [...params, limitNum, offset]
-    );
-
-    const total = countRow.total;
     return sendSuccess(res, 200, 'Lots fetched successfully.', lots, {
       page: pageNum,
       limit: limitNum,
@@ -136,31 +127,14 @@ async function getAllLots(req, res, next) {
 
 async function getLotById(req, res, next) {
   try {
-    const id = parseIdParam(req.params.id, 'lot ID');
-    const lot = await get(
-      `SELECT
-         l.id,
-         l.farmer_id,
-         f.farm_name,
-         f.district,
-         u.name AS farmer_name,
-         l.produce_type_id,
-         p.name AS produce_name,
-         p.category AS produce_category,
-         p.unit,
-         l.quality_grade,
-         l.quantity,
-         l.price_per_unit,
-         l.harvest_date,
-         l.status,
-         l.created_at
-       FROM lots l
-       JOIN farmers f ON f.id = l.farmer_id
-       JOIN users u ON u.id = f.user_id
-       JOIN produce_types p ON p.id = l.produce_type_id
-       WHERE l.id = ?`,
-      [id]
-    );
+    const id = ensureObjectId(req.params.id, 'lot ID');
+    const lot = await Lot.findById(id)
+      .populate({
+        path: 'farmer',
+        select: 'farmName district village phone user',
+        populate: { path: 'user', select: 'name email' },
+      })
+      .populate('produceType', 'name category unit');
 
     if (!lot) {
       throw new AppError('Lot not found.', 404);
@@ -185,30 +159,26 @@ async function createLot(req, res, next) {
 
     let resolvedFarmerId;
     if (req.user.role === 'farmer') {
-      const ownFarmer = await get('SELECT id FROM farmers WHERE user_id = ?', [req.user.id]);
+      const ownFarmer = await Farmer.findOne({ user: req.user.id });
       if (!ownFarmer) {
         throw new AppError(
           'Create your farmer profile first using POST /api/farmers before listing a lot.',
           400
         );
       }
-      resolvedFarmerId = ownFarmer.id;
+      resolvedFarmerId = ownFarmer._id.toString();
     } else {
-      resolvedFarmerId = Number(farmerId);
+      resolvedFarmerId = farmerId;
     }
 
-    const parsedProduceTypeId = Number(produceTypeId);
+    ensureObjectId(resolvedFarmerId, 'farmerId');
+    ensureObjectId(produceTypeId, 'produceTypeId');
+
     const parsedQuantity = Number(quantity);
     const parsedPrice = Number(pricePerUnit);
     const normalizedGrade = typeof qualityGrade === 'string' ? qualityGrade.toUpperCase() : '';
 
     const errors = [];
-    if (!isPositiveInt(resolvedFarmerId)) {
-      errors.push('farmerId must be a positive integer.');
-    }
-    if (!isPositiveInt(parsedProduceTypeId)) {
-      errors.push('produceTypeId must be a positive integer.');
-    }
     if (!ALLOWED_GRADES.includes(normalizedGrade)) {
       errors.push('qualityGrade must be one of: A, B, C.');
     }
@@ -223,34 +193,28 @@ async function createLot(req, res, next) {
     }
     throwIfErrors(errors);
 
-    const farmer = await get('SELECT id FROM farmers WHERE id = ?', [resolvedFarmerId]);
-    if (!farmer) {
-      throw new AppError('Farmer not found.', 404);
-    }
-    const produce = await get('SELECT id FROM produce_types WHERE id = ?', [parsedProduceTypeId]);
-    if (!produce) {
-      throw new AppError('Produce type not found.', 404);
-    }
+    const [farmer, produce] = await Promise.all([
+      Farmer.findById(resolvedFarmerId),
+      ProduceType.findById(produceTypeId),
+    ]);
+    if (!farmer) throw new AppError('Farmer not found.', 404);
+    if (!produce) throw new AppError('Produce type not found.', 404);
 
-    const result = await run(
-      `INSERT INTO lots (farmer_id, produce_type_id, quality_grade, quantity, price_per_unit, harvest_date, status)
-       VALUES (?, ?, ?, ?, ?, ?, 'available')`,
-      [resolvedFarmerId, parsedProduceTypeId, normalizedGrade, parsedQuantity, parsedPrice, harvestDate]
-    );
+    const created = await Lot.create({
+      farmer: resolvedFarmerId,
+      produceType: produceTypeId,
+      qualityGrade: normalizedGrade,
+      quantity: parsedQuantity,
+      pricePerUnit: parsedPrice,
+      harvestDate,
+      status: 'available',
+    });
 
-    const created = await get(
-      `SELECT
-         l.id, l.farmer_id, f.farm_name, f.district,
-         l.produce_type_id, p.name AS produce_name, p.unit,
-         l.quality_grade, l.quantity, l.price_per_unit, l.harvest_date, l.status, l.created_at
-       FROM lots l
-       JOIN farmers f ON f.id = l.farmer_id
-       JOIN produce_types p ON p.id = l.produce_type_id
-       WHERE l.id = ?`,
-      [result.id]
-    );
+    const populated = await Lot.findById(created._id)
+      .populate('farmer', 'farmName district')
+      .populate('produceType', 'name category unit');
 
-    return sendSuccess(res, 201, 'Lot created successfully.', created);
+    return sendSuccess(res, 201, 'Lot created successfully.', populated);
   } catch (err) {
     next(err);
   }
@@ -258,80 +222,35 @@ async function createLot(req, res, next) {
 
 async function updateLot(req, res, next) {
   try {
-    const id = parseIdParam(req.params.id, 'lot ID');
-    const existing = await get(
-      `SELECT l.*, f.user_id AS farmer_user_id
-       FROM lots l
-       JOIN farmers f ON f.id = l.farmer_id
-       WHERE l.id = ?`,
-      [id]
-    );
+    const id = ensureObjectId(req.params.id, 'lot ID');
+    const existing = await Lot.findById(id).populate('farmer', 'user');
     if (!existing) {
       throw new AppError('Lot not found.', 404);
     }
 
-    if (req.user.role !== 'admin' && existing.farmer_user_id !== req.user.id) {
+    if (req.user.role !== 'admin' && existing.farmer.user.toString() !== req.user.id) {
       throw new AppError('You can only update your own lots.', 403);
     }
 
     const { qualityGrade, quantity, pricePerUnit, harvestDate, status } = req.body || {};
-    const errors = [];
 
-    const nextGrade =
-      qualityGrade !== undefined
-        ? typeof qualityGrade === 'string'
-          ? qualityGrade.toUpperCase()
-          : ''
-        : existing.quality_grade;
-    if (!ALLOWED_GRADES.includes(nextGrade)) {
-      errors.push('qualityGrade must be one of: A, B, C.');
+    if (qualityGrade !== undefined) existing.qualityGrade = String(qualityGrade).toUpperCase();
+    if (quantity !== undefined) existing.quantity = Number(quantity);
+    if (pricePerUnit !== undefined) existing.pricePerUnit = Number(pricePerUnit);
+    if (harvestDate !== undefined) existing.harvestDate = harvestDate;
+    if (status !== undefined) existing.status = status;
+
+    if (existing.quantity === 0 && existing.status === 'available') {
+      existing.status = 'sold_out';
     }
 
-    const nextQuantity = quantity !== undefined ? Number(quantity) : existing.quantity;
-    if (!Number.isFinite(nextQuantity) || nextQuantity < 0) {
-      errors.push('quantity must be a non-negative number.');
-    }
+    await existing.save();
 
-    const nextPrice = pricePerUnit !== undefined ? Number(pricePerUnit) : existing.price_per_unit;
-    if (!isPositiveNumber(nextPrice)) {
-      errors.push('pricePerUnit must be a positive number.');
-    }
+    const populated = await Lot.findById(existing._id)
+      .populate('farmer', 'farmName district')
+      .populate('produceType', 'name category unit');
 
-    const nextDate = harvestDate !== undefined ? harvestDate : existing.harvest_date;
-    if (!isValidDate(nextDate)) {
-      errors.push('harvestDate must be a valid date in YYYY-MM-DD format.');
-    }
-
-    let nextStatus = status !== undefined ? status : existing.status;
-    if (!ALLOWED_STATUSES.includes(nextStatus)) {
-      errors.push(`status must be one of: ${ALLOWED_STATUSES.join(', ')}.`);
-    }
-    throwIfErrors(errors);
-
-    if (nextQuantity === 0 && nextStatus === 'available') {
-      nextStatus = 'sold_out';
-    }
-
-    await run(
-      `UPDATE lots
-       SET quality_grade = ?, quantity = ?, price_per_unit = ?, harvest_date = ?, status = ?
-       WHERE id = ?`,
-      [nextGrade, nextQuantity, nextPrice, nextDate, nextStatus, id]
-    );
-
-    const updated = await get(
-      `SELECT
-         l.id, l.farmer_id, f.farm_name, f.district,
-         l.produce_type_id, p.name AS produce_name, p.unit,
-         l.quality_grade, l.quantity, l.price_per_unit, l.harvest_date, l.status, l.created_at
-       FROM lots l
-       JOIN farmers f ON f.id = l.farmer_id
-       JOIN produce_types p ON p.id = l.produce_type_id
-       WHERE l.id = ?`,
-      [id]
-    );
-
-    return sendSuccess(res, 200, 'Lot updated successfully.', updated);
+    return sendSuccess(res, 200, 'Lot updated successfully.', populated);
   } catch (err) {
     next(err);
   }
@@ -339,23 +258,17 @@ async function updateLot(req, res, next) {
 
 async function deleteLot(req, res, next) {
   try {
-    const id = parseIdParam(req.params.id, 'lot ID');
-    const existing = await get(
-      `SELECT l.id, f.user_id AS farmer_user_id
-       FROM lots l
-       JOIN farmers f ON f.id = l.farmer_id
-       WHERE l.id = ?`,
-      [id]
-    );
+    const id = ensureObjectId(req.params.id, 'lot ID');
+    const existing = await Lot.findById(id).populate('farmer', 'user');
     if (!existing) {
       throw new AppError('Lot not found.', 404);
     }
 
-    if (req.user.role !== 'admin' && existing.farmer_user_id !== req.user.id) {
+    if (req.user.role !== 'admin' && existing.farmer.user.toString() !== req.user.id) {
       throw new AppError('You can only delete your own lots.', 403);
     }
 
-    await run('DELETE FROM lots WHERE id = ?', [id]);
+    await Lot.findByIdAndDelete(id);
     return res.status(204).send();
   } catch (err) {
     next(err);

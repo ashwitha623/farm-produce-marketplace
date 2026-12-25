@@ -1,244 +1,128 @@
-
-const { get, all, run } = require('../config/db');
+const Order = require('../models/Order');
+const Lot = require('../models/Lot');
+const Farmer = require('../models/Farmer');
+const { isPositiveNumber, ensureObjectId } = require('../middleware/validate');
 const AppError = require('../utils/AppError');
 const { sendSuccess } = require('../utils/response');
 
 const ORDER_STATUSES = ['placed', 'confirmed', 'completed', 'cancelled'];
 
-// Create a new order
-async function createOrder(req, res, next) {
-  try {
-    const rawLotId = req.body.lotId !== undefined ? req.body.lotId : req.body.lot_id;
-    const lotId = Number(rawLotId);
-    const quantity = Number(req.body.quantity);
-
-    if (!Number.isInteger(lotId) || lotId <= 0) {
-      throw new AppError('Valid lotId is required.', 400);
-    }
-
-    if (!Number.isFinite(quantity) || quantity <= 0) {
-      throw new AppError('Quantity must be greater than zero.', 400);
-    }
-
-    const lot = await get(
-      `SELECT id, farmer_id, quantity, price_per_unit, status
-       FROM lots WHERE id = ?`,
-      [lotId]
-    );
-
-    if (!lot || lot.status !== 'available') {
-      throw new AppError('Lot is unavailable.', 409);
-    }
-
-    const unitPrice = lot.price_per_unit;
-    const totalAmount = unitPrice * quantity;
-
-    // Atomically reserve stock, preventing overselling.
-    const stockUpdate = await run(
-      `UPDATE lots
-       SET quantity = quantity - ?,
-           status = CASE
-             WHEN quantity - ? = 0 THEN 'sold_out'
-             ELSE 'available'
-           END
-       WHERE id = ?
-         AND status = 'available'
-         AND quantity >= ?`,
-      [quantity, quantity, lotId, quantity]
-    );
-
-    if (stockUpdate.changes !== 1) {
-      throw new AppError('Insufficient stock or lot unavailable.', 409);
-    }
-
-    try {
-      const created = await run(
-        `INSERT INTO orders
-         (lot_id, buyer_id, quantity, unit_price, total_amount, status)
-         VALUES (?, ?, ?, ?, ?, 'placed')`,
-        [lotId, req.user.id, quantity, unitPrice, totalAmount]
-      );
-
-      const order = await get(
-        `SELECT o.*, p.name AS produce_name
-         FROM orders o
-         JOIN lots l ON o.lot_id = l.id
-         JOIN produce_types p ON l.produce_type_id = p.id
-         WHERE o.id = ?`,
-        [created.id]
-      );
-
-      return sendSuccess(res, 201, 'Order placed successfully.', order);
-    } catch (insertError) {
-      // Compensate if order insertion fails.
-      await run(
-        `UPDATE lots
-         SET quantity = quantity + ?,
-             status = 'available'
-         WHERE id = ?`,
-        [quantity, lotId]
-      );
-      throw insertError;
-    }
-  } catch (err) {
-    next(err);
-  }
+function populateOrder(query) {
+  return query
+    .populate({
+      path: 'lot',
+      select: 'qualityGrade pricePerUnit farmer produceType status',
+      populate: [
+        { path: 'produceType', select: 'name category unit' },
+        { path: 'farmer', select: 'farmName district user' },
+      ],
+    })
+    .populate('buyer', 'name email role');
 }
 
-// List orders according to user role
 async function getAllOrders(req, res, next) {
   try {
-    let sql = `
-      SELECT o.*, u.name AS buyer_name,
-             p.name AS produce_name,
-             f.farm_name
-      FROM orders o
-      JOIN users u ON o.buyer_id = u.id
-      JOIN lots l ON o.lot_id = l.id
-      JOIN farmers f ON l.farmer_id = f.id
-      JOIN produce_types p ON l.produce_type_id = p.id
-    `;
-
-    const params = [];
+    let filter = {};
 
     if (req.user.role === 'buyer') {
-      sql += ' WHERE o.buyer_id = ?';
-      params.push(req.user.id);
+      filter = { buyer: req.user.id };
     } else if (req.user.role === 'farmer') {
-      sql += ' WHERE f.user_id = ?';
-      params.push(req.user.id);
-    } else if (req.user.role !== 'admin') {
-      throw new AppError('Access denied.', 403);
+      const farmer = await Farmer.findOne({ user: req.user.id }).select('_id');
+      if (!farmer) {
+        return sendSuccess(res, 200, 'Orders fetched successfully.', []);
+      }
+      const farmerLots = await Lot.find({ farmer: farmer._id }).select('_id');
+      filter = { lot: { $in: farmerLots.map((l) => l._id) } };
     }
 
-    sql += ' ORDER BY o.created_at DESC';
-
-    const orders = await all(sql, params);
-
-    return sendSuccess(res, 200, 'Orders retrieved successfully.', orders);
+    const orders = await populateOrder(Order.find(filter).sort({ createdAt: -1 }));
+    return sendSuccess(res, 200, 'Orders fetched successfully.', orders);
   } catch (err) {
     next(err);
   }
 }
 
-// Get one order
 async function getOrderById(req, res, next) {
   try {
-    const orderId = Number(req.params.id);
-
-    if (!Number.isInteger(orderId) || orderId <= 0) {
-      throw new AppError('Invalid order ID.', 400);
-    }
-
-    const order = await get(
-      `SELECT o.*, u.name AS buyer_name, u.email AS buyer_email,
-              p.name AS produce_name, f.farm_name, f.user_id AS farmer_user_id
-       FROM orders o
-       JOIN users u ON o.buyer_id = u.id
-       JOIN lots l ON o.lot_id = l.id
-       JOIN farmers f ON l.farmer_id = f.id
-       JOIN produce_types p ON l.produce_type_id = p.id
-       WHERE o.id = ?`,
-      [orderId]
-    );
-
+    const id = ensureObjectId(req.params.id, 'order ID');
+    const order = await populateOrder(Order.findById(id));
     if (!order) {
       throw new AppError('Order not found.', 404);
     }
 
-    const isAdmin = req.user.role === 'admin';
-    const isBuyer = req.user.role === 'buyer' &&
-      order.buyer_id === req.user.id;
-    const isFarmer = req.user.role === 'farmer' &&
-      order.farmer_user_id === req.user.id;
+    const farmerUserId =
+      order.lot && order.lot.farmer && order.lot.farmer.user
+        ? order.lot.farmer.user.toString()
+        : null;
 
-    if (!isAdmin && !isBuyer && !isFarmer) {
+    const isAllowed =
+      req.user.role === 'admin' ||
+      (req.user.role === 'buyer' && order.buyer._id.toString() === req.user.id) ||
+      (req.user.role === 'farmer' && farmerUserId === req.user.id);
+
+    if (!isAllowed) {
       throw new AppError('You do not have permission to view this order.', 403);
     }
 
-    return sendSuccess(res, 200, 'Order retrieved successfully.', order);
+    return sendSuccess(res, 200, 'Order fetched successfully.', order);
   } catch (err) {
     next(err);
   }
 }
 
-// Cancel an order and restore stock
-async function cancelOrder(req, res, next) {
+async function createOrder(req, res, next) {
   try {
-    const orderId = Number(req.params.id);
+    const { lotId, quantity } = req.body || {};
+    ensureObjectId(lotId, 'lotId');
 
-    if (!Number.isInteger(orderId) || orderId <= 0) {
-      throw new AppError('Invalid order ID.', 400);
+    const parsedQuantity = Number(quantity);
+    if (!isPositiveNumber(parsedQuantity)) {
+      throw new AppError('quantity must be a positive number.', 400);
     }
 
-    const order = await get(
-      'SELECT * FROM orders WHERE id = ?',
-      [orderId]
-    );
-
-    if (!order) {
-      throw new AppError('Order not found.', 404);
+    const lot = await Lot.findById(lotId);
+    if (!lot) {
+      throw new AppError('Lot not found.', 404);
     }
-
-    if (req.user.role !== 'admin' && order.buyer_id !== req.user.id) {
-      throw new AppError('You cannot cancel another buyer’s order.', 403);
+    if (lot.status !== 'available') {
+      throw new AppError(`Lot is not available for ordering (status: ${lot.status}).`, 409);
     }
-
-    if (order.status !== 'placed') {
-      throw new AppError('Only placed orders can be cancelled.', 409);
-    }
-
-    const updated = await run(
-      `UPDATE orders SET status = 'cancelled'
-       WHERE id = ? AND status = 'placed'`,
-      [orderId]
-    );
-
-    if (updated.changes !== 1) {
-      throw new AppError('Order cannot be cancelled.', 409);
-    }
-
-    const restored = await run(
-      `UPDATE lots
-       SET quantity = quantity + ?,
-           status = CASE WHEN status = 'sold_out' THEN 'available' ELSE status END
-       WHERE id = ?`,
-      [order.quantity, order.lot_id]
-    );
-
-    if (restored.changes !== 1) {
+    if (parsedQuantity > lot.quantity) {
       throw new AppError(
-        'Order was cancelled, but stock restoration failed. Contact an administrator.',
-        500
+        `Insufficient stock. Available quantity is ${lot.quantity}.`,
+        409
       );
     }
 
-    return sendSuccess(res, 200, 'Order cancelled successfully.', {
-      order_id: orderId,
-      restored_quantity: order.quantity,
-      status: 'cancelled'
+    const unitPrice = Number(lot.pricePerUnit);
+    const totalAmount = Number((unitPrice * parsedQuantity).toFixed(2));
+
+    const order = await Order.create({
+      lot: lot._id,
+      buyer: req.user.id,
+      quantity: parsedQuantity,
+      unitPrice,
+      totalAmount,
+      status: 'placed',
     });
+
+    lot.quantity = Number((lot.quantity - parsedQuantity).toFixed(3));
+    if (lot.quantity === 0) {
+      lot.status = 'sold_out';
+    }
+    await lot.save();
+
+    const populated = await populateOrder(Order.findById(order._id));
+    return sendSuccess(res, 201, 'Order placed successfully.', populated);
   } catch (err) {
     next(err);
   }
 }
 
-// Update order status (role & ownership enforced)
 async function updateOrder(req, res, next) {
   try {
-    const orderId = Number(req.params.id);
-    if (!Number.isInteger(orderId) || orderId <= 0) {
-      throw new AppError('Invalid order ID.', 400);
-    }
-
-    const order = await get(
-      `SELECT o.*, f.user_id AS farmer_user_id
-       FROM orders o
-       JOIN lots l ON o.lot_id = l.id
-       JOIN farmers f ON l.farmer_id = f.id
-       WHERE o.id = ?`,
-      [orderId]
-    );
+    const id = ensureObjectId(req.params.id, 'order ID');
+    const order = await populateOrder(Order.findById(id));
     if (!order) {
       throw new AppError('Order not found.', 404);
     }
@@ -248,15 +132,20 @@ async function updateOrder(req, res, next) {
       throw new AppError(`status must be one of: ${ORDER_STATUSES.join(', ')}.`, 400);
     }
 
+    const farmerUserId =
+      order.lot && order.lot.farmer && order.lot.farmer.user
+        ? order.lot.farmer.user.toString()
+        : null;
+
     if (req.user.role === 'buyer') {
-      if (order.buyer_id !== req.user.id) {
+      if (order.buyer._id.toString() !== req.user.id) {
         throw new AppError('You can only update your own orders.', 403);
       }
       if (status !== 'cancelled' || order.status !== 'placed') {
         throw new AppError('Buyers can only cancel orders that are in "placed" status.', 403);
       }
     } else if (req.user.role === 'farmer') {
-      if (order.farmer_user_id !== req.user.id) {
+      if (farmerUserId !== req.user.id) {
         throw new AppError('You can only update orders for your own lots.', 403);
       }
       if (!['confirmed', 'completed', 'cancelled'].includes(status)) {
@@ -269,48 +158,34 @@ async function updateOrder(req, res, next) {
     }
 
     if (status === 'cancelled' && order.status !== 'cancelled') {
-      await run(
-        `UPDATE lots
-         SET quantity = quantity + ?,
-             status = CASE WHEN status = 'sold_out' THEN 'available' ELSE status END
-         WHERE id = ?`,
-        [order.quantity, order.lot_id]
-      );
+      const lot = await Lot.findById(order.lot._id);
+      if (lot) {
+        lot.quantity = Number((lot.quantity + order.quantity).toFixed(3));
+        if (lot.status === 'sold_out') lot.status = 'available';
+        await lot.save();
+      }
     }
 
-    await run('UPDATE orders SET status = ? WHERE id = ?', [status, orderId]);
-    const updatedOrder = await get(
-      `SELECT o.*, u.name AS buyer_name, p.name AS produce_name, f.farm_name
-       FROM orders o
-       JOIN users u ON o.buyer_id = u.id
-       JOIN lots l ON o.lot_id = l.id
-       JOIN farmers f ON l.farmer_id = f.id
-       JOIN produce_types p ON l.produce_type_id = p.id
-       WHERE o.id = ?`,
-      [orderId]
-    );
+    order.status = status;
+    await order.save();
 
-    return sendSuccess(res, 200, 'Order updated successfully.', updatedOrder);
+    const updated = await populateOrder(Order.findById(order._id));
+    return sendSuccess(res, 200, 'Order updated successfully.', updated);
   } catch (err) {
     next(err);
   }
 }
 
-// Delete an order (restores stock if still active)
 async function deleteOrder(req, res, next) {
   try {
-    const orderId = Number(req.params.id);
-    if (!Number.isInteger(orderId) || orderId <= 0) {
-      throw new AppError('Invalid order ID.', 400);
-    }
-
-    const order = await get('SELECT * FROM orders WHERE id = ?', [orderId]);
+    const id = ensureObjectId(req.params.id, 'order ID');
+    const order = await Order.findById(id);
     if (!order) {
       throw new AppError('Order not found.', 404);
     }
 
     if (req.user.role === 'buyer') {
-      if (order.buyer_id !== req.user.id) {
+      if (order.buyer.toString() !== req.user.id) {
         throw new AppError('You can only delete your own orders.', 403);
       }
       if (order.status === 'completed') {
@@ -319,16 +194,15 @@ async function deleteOrder(req, res, next) {
     }
 
     if (order.status !== 'cancelled' && order.status !== 'completed') {
-      await run(
-        `UPDATE lots
-         SET quantity = quantity + ?,
-             status = CASE WHEN status = 'sold_out' THEN 'available' ELSE status END
-         WHERE id = ?`,
-        [order.quantity, order.lot_id]
-      );
+      const lot = await Lot.findById(order.lot);
+      if (lot) {
+        lot.quantity = Number((lot.quantity + order.quantity).toFixed(3));
+        if (lot.status === 'sold_out') lot.status = 'available';
+        await lot.save();
+      }
     }
 
-    await run('DELETE FROM orders WHERE id = ?', [orderId]);
+    await Order.findByIdAndDelete(id);
     return res.status(204).send();
   } catch (err) {
     next(err);
@@ -336,10 +210,9 @@ async function deleteOrder(req, res, next) {
 }
 
 module.exports = {
-  createOrder,
   getAllOrders,
   getOrderById,
+  createOrder,
   updateOrder,
-  cancelOrder,
-  deleteOrder
+  deleteOrder,
 };

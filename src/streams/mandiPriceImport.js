@@ -4,16 +4,13 @@ const path = require('path');
 const { Transform, Writable } = require('stream');
 const { pipeline } = require('stream/promises');
 const config = require('../config/env');
-const { get, run } = require('../config/db');
-const { isValidDate } = require('../middleware/validate');
+const ProduceType = require('../models/ProduceType');
+const ReferencePrice = require('../models/ReferencePrice');
+const { isValidDate, escapeRegex } = require('../middleware/validate');
 const AppError = require('../utils/AppError');
 
 const EXPECTED_HEADER = 'produce_name,district,price_date,min_price,modal_price,max_price';
 
-/**
- * Splits incoming Buffer chunks into individual CSV rows, validates each row,
- * and pushes structured objects downstream without loading the whole file in memory.
- */
 class MandiPriceTransform extends Transform {
   constructor(rejectedRows) {
     super({ objectMode: true });
@@ -28,7 +25,6 @@ class MandiPriceTransform extends Transform {
     const line = rawLine.trim();
     if (!line) return;
 
-    // Skip and validate the header line
     if (!this.headerChecked) {
       this.headerChecked = true;
       if (line.toLowerCase().replace(/\s+/g, '') === EXPECTED_HEADER) {
@@ -93,7 +89,6 @@ class MandiPriceTransform extends Transform {
     try {
       const text = this.remainder + chunk.toString('utf8');
       const lines = text.split(/\r?\n/);
-      // Keep the trailing incomplete line until the next chunk arrives
       this.remainder = lines.pop();
 
       for (const line of lines) {
@@ -118,10 +113,6 @@ class MandiPriceTransform extends Transform {
   }
 }
 
-/**
- * Writable stream that persists each validated mandi price row into SQLite
- * (inserting new records or updating existing produce+district+date entries).
- */
 class MandiPriceWritable extends Writable {
   constructor(stats, rejectedRows) {
     super({ objectMode: true });
@@ -133,10 +124,9 @@ class MandiPriceWritable extends Writable {
     (async () => {
       this.stats.processed += 1;
 
-      const produceType = await get(
-        'SELECT id FROM produce_types WHERE LOWER(name) = LOWER(?)',
-        [record.produceName]
-      );
+      const produceType = await ProduceType.findOne({
+        name: { $regex: `^${escapeRegex(record.produceName)}$`, $options: 'i' },
+      });
 
       if (!produceType) {
         this.rejectedRows.push({
@@ -147,33 +137,28 @@ class MandiPriceWritable extends Writable {
         return;
       }
 
-      const existing = await get(
-        `SELECT id FROM reference_prices
-         WHERE produce_type_id = ? AND LOWER(district) = LOWER(?) AND price_date = ?`,
-        [produceType.id, record.district, record.priceDate]
-      );
+      const existing = await ReferencePrice.findOne({
+        produceType: produceType._id,
+        district: { $regex: `^${escapeRegex(record.district)}$`, $options: 'i' },
+        priceDate: record.priceDate,
+      });
 
       if (existing) {
-        await run(
-          `UPDATE reference_prices
-           SET district = ?, min_price = ?, modal_price = ?, max_price = ?
-           WHERE id = ?`,
-          [record.district, record.minPrice, record.modalPrice, record.maxPrice, existing.id]
-        );
+        existing.district = record.district;
+        existing.minPrice = record.minPrice;
+        existing.modalPrice = record.modalPrice;
+        existing.maxPrice = record.maxPrice;
+        await existing.save();
         this.stats.updated += 1;
       } else {
-        await run(
-          `INSERT INTO reference_prices (produce_type_id, district, price_date, min_price, modal_price, max_price)
-           VALUES (?, ?, ?, ?, ?, ?)`,
-          [
-            produceType.id,
-            record.district,
-            record.priceDate,
-            record.minPrice,
-            record.modalPrice,
-            record.maxPrice,
-          ]
-        );
+        await ReferencePrice.create({
+          produceType: produceType._id,
+          district: record.district,
+          priceDate: record.priceDate,
+          minPrice: record.minPrice,
+          modalPrice: record.modalPrice,
+          maxPrice: record.maxPrice,
+        });
         this.stats.inserted += 1;
       }
     })()
@@ -218,7 +203,6 @@ async function importMandiPricesFromStream(readableStream) {
   const transformStream = new MandiPriceTransform(rejectedRows);
   const writableStream = new MandiPriceWritable(stats, rejectedRows);
 
-  // Join Readable -> Transform -> Writable with stream.promises.pipeline
   await pipeline(readableStream, transformStream, writableStream);
 
   const rejectedFile = await writeRejectedRowsCsv(rejectedRows);

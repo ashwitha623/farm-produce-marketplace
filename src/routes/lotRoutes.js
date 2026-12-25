@@ -7,7 +7,7 @@ const router = express.Router();
 
 router.use(authenticate);
 
-// Query endpoint with search, district, qualityGrade, minPrice/maxPrice, sortBy, order, pagination
+// M9 Query Endpoint: filtering, case-insensitive search, sorting, pagination
 router.get('/', authorize('admin', 'farmer', 'buyer'), lotController.getAllLots);
 router.get('/:id', authorize('admin', 'farmer', 'buyer'), lotController.getLotById);
 router.post('/', authorize('admin', 'farmer'), lotController.createLot);
