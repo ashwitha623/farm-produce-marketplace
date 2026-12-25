@@ -1,0 +1,442 @@
+{
+  "info": {
+    "name": "Farm Produce Marketplace API (v1-sqlite)",
+    "description": "Section 223 (S-016) LG-2 - Backend Development Fundamentals Phase 1 collection with success and failure tests.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000" },
+    { "key": "adminToken", "value": "" },
+    { "key": "farmerToken", "value": "" },
+    { "key": "buyerToken", "value": "" },
+    { "key": "farmerId", "value": "1" },
+    { "key": "produceTypeId", "value": "1" },
+    { "key": "lotId", "value": "1" },
+    { "key": "orderId", "value": "1" },
+    { "key": "referencePriceId", "value": "1" }
+  ],
+  "item": [
+    {
+      "name": "1. Health & Auth",
+      "item": [
+        {
+          "name": "Health Check (200)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/health"
+          }
+        },
+        {
+          "name": "Register Farmer (201)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Test Farmer\",\n  \"email\": \"testfarmer@example.com\",\n  \"password\": \"Farmer@123\",\n  \"role\": \"farmer\"\n}"
+            },
+            "url": "{{baseUrl}}/api/auth/register"
+          }
+        },
+        {
+          "name": "Register Duplicate Email (409)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Test Farmer\",\n  \"email\": \"testfarmer@example.com\",\n  \"password\": \"Farmer@123\",\n  \"role\": \"farmer\"\n}"
+            },
+            "url": "{{baseUrl}}/api/auth/register"
+          }
+        },
+        {
+          "name": "Register Invalid Admin Role (400)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Hacker\",\n  \"email\": \"hacker@example.com\",\n  \"password\": \"Password@1\",\n  \"role\": \"admin\"\n}"
+            },
+            "url": "{{baseUrl}}/api/auth/register"
+          }
+        },
+        {
+          "name": "Login Admin (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res.data && res.data.token) { pm.collectionVariables.set('adminToken', res.data.token); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@marketplace.local\",\n  \"password\": \"Admin@123\"\n}"
+            },
+            "url": "{{baseUrl}}/api/auth/login"
+          }
+        },
+        {
+          "name": "Login Farmer (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res.data && res.data.token) { pm.collectionVariables.set('farmerToken', res.data.token); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"farmer1@marketplace.local\",\n  \"password\": \"Farmer@123\"\n}"
+            },
+            "url": "{{baseUrl}}/api/auth/login"
+          }
+        },
+        {
+          "name": "Login Buyer (200)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res.data && res.data.token) { pm.collectionVariables.set('buyerToken', res.data.token); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"buyer1@marketplace.local\",\n  \"password\": \"Buyer@123\"\n}"
+            },
+            "url": "{{baseUrl}}/api/auth/login"
+          }
+        },
+        {
+          "name": "Login Wrong Password (401)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@marketplace.local\",\n  \"password\": \"wrongpass\"\n}"
+            },
+            "url": "{{baseUrl}}/api/auth/login"
+          }
+        },
+        {
+          "name": "Get Me - No Token (401)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/api/auth/me"
+          }
+        },
+        {
+          "name": "Get Me - Valid Token (200)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{adminToken}}" }],
+            "url": "{{baseUrl}}/api/auth/me"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Farmers & Sales Statement (Samala Ashwitha)",
+      "item": [
+        {
+          "name": "List Farmers - JOIN (200)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{farmerToken}}" }],
+            "url": "{{baseUrl}}/api/farmers"
+          }
+        },
+        {
+          "name": "Get Farmer By ID (200)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{farmerToken}}" }],
+            "url": "{{baseUrl}}/api/farmers/{{farmerId}}"
+          }
+        },
+        {
+          "name": "Get Farmer Invalid ID (400)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{farmerToken}}" }],
+            "url": "{{baseUrl}}/api/farmers/abc"
+          }
+        },
+        {
+          "name": "Create Farmer Profile - Buyer Forbidden (403)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{buyerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"farmName\": \"Unauthorized Farm\",\n  \"district\": \"Guntur\",\n  \"phone\": \"9876543211\"\n}"
+            },
+            "url": "{{baseUrl}}/api/farmers"
+          }
+        },
+        {
+          "name": "Update Farmer Profile (200)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{farmerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"farmName\": \"Green Valley Organic Farms\",\n  \"village\": \"Tenali\"\n}"
+            },
+            "url": "{{baseUrl}}/api/farmers/{{farmerId}}"
+          }
+        },
+        {
+          "name": "Generate Sales Statement File - M6 (201)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{farmerToken}}" }],
+            "url": "{{baseUrl}}/api/farmers/{{farmerId}}/sales-statement"
+          }
+        },
+        {
+          "name": "Read Sales Statement File - M6 (200)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{farmerToken}}" }],
+            "url": "{{baseUrl}}/api/farmers/{{farmerId}}/sales-statement"
+          }
+        },
+        {
+          "name": "Read Sales Statement - Buyer Forbidden (403)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{buyerToken}}" }],
+            "url": "{{baseUrl}}/api/farmers/{{farmerId}}/sales-statement"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Produce Types",
+      "item": [
+        {
+          "name": "List Produce Types (200)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{buyerToken}}" }],
+            "url": "{{baseUrl}}/api/produce-types"
+          }
+        },
+        {
+          "name": "Create Produce Type - Admin (201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Turmeric\",\n  \"category\": \"Spice\",\n  \"unit\": \"kg\"\n}"
+            },
+            "url": "{{baseUrl}}/api/produce-types"
+          }
+        },
+        {
+          "name": "Create Produce Type - Farmer Forbidden (403)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{farmerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Banana\",\n  \"category\": \"Fruit\",\n  \"unit\": \"dozen\"\n}"
+            },
+            "url": "{{baseUrl}}/api/produce-types"
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Lots (CRUD + Query)",
+      "item": [
+        {
+          "name": "Query Lots - Filter/Search/Sort/Paginate (200)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{buyerToken}}" }],
+            "url": "{{baseUrl}}/api/lots?search=tom&district=Guntur&qualityGrade=A&minPrice=10&maxPrice=100&sortBy=price&order=asc&page=1&limit=5"
+          }
+        },
+        {
+          "name": "Create Lot - Farmer (201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{farmerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"produceTypeId\": 1,\n  \"qualityGrade\": \"A\",\n  \"quantity\": 200,\n  \"pricePerUnit\": 30,\n  \"harvestDate\": \"2026-12-24\"\n}"
+            },
+            "url": "{{baseUrl}}/api/lots"
+          }
+        },
+        {
+          "name": "Create Lot - Invalid Grade (400)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{farmerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"produceTypeId\": 1,\n  \"qualityGrade\": \"Z\",\n  \"quantity\": -5,\n  \"pricePerUnit\": 30,\n  \"harvestDate\": \"2026-12-24\"\n}"
+            },
+            "url": "{{baseUrl}}/api/lots"
+          }
+        },
+        {
+          "name": "Get Lot Not Found (404)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{buyerToken}}" }],
+            "url": "{{baseUrl}}/api/lots/9999"
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Orders",
+      "item": [
+        {
+          "name": "List Orders - Buyer (200)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{buyerToken}}" }],
+            "url": "{{baseUrl}}/api/orders"
+          }
+        },
+        {
+          "name": "Place Order - Buyer (201)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{buyerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lotId\": 1,\n  \"quantity\": 10\n}"
+            },
+            "url": "{{baseUrl}}/api/orders"
+          }
+        },
+        {
+          "name": "Place Order - Exceeds Stock (409)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{buyerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lotId\": 1,\n  \"quantity\": 999999\n}"
+            },
+            "url": "{{baseUrl}}/api/orders"
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Reference Prices & CSV Stream Import",
+      "item": [
+        {
+          "name": "Import Mandi CSV Stream - M7 (200)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"filePath\": \"data/sample-mandi-prices.csv\"\n}"
+            },
+            "url": "{{baseUrl}}/api/reference-prices/import"
+          }
+        },
+        {
+          "name": "Import Mandi CSV Stream - Farmer Forbidden (403)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{farmerToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"filePath\": \"data/sample-mandi-prices.csv\"\n}"
+            },
+            "url": "{{baseUrl}}/api/reference-prices/import"
+          }
+        },
+        {
+          "name": "List Reference Prices - JOIN (200)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{buyerToken}}" }],
+            "url": "{{baseUrl}}/api/reference-prices"
+          }
+        },
+        {
+          "name": "Create Reference Price - Invalid Order (400)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{adminToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"produceTypeId\": 1,\n  \"district\": \"Guntur\",\n  \"priceDate\": \"2026-12-26\",\n  \"minPrice\": 40,\n  \"modalPrice\": 30,\n  \"maxPrice\": 50\n}"
+            },
+            "url": "{{baseUrl}}/api/reference-prices"
+          }
+        }
+      ]
+    }
+  ]
+}

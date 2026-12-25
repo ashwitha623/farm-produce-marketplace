@@ -1,0 +1,20 @@
+{
+  "name": "farm-produce-marketplace",
+  "version": "1.0.0",
+  "description": "Backend Development Fundamentals - Section 223 (S-016) LG-2: Farm Produce Marketplace API (Phase 1: SQLite)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "seed": "node src/config/seed.js"
+  },
+  "keywords": ["express", "sqlite", "rest-api", "jwt", "rbac", "streams"],
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2",
+    "sqlite3": "^5.1.7"
+  }
+}
