@@ -1,7 +1,7 @@
 # Farm Produce Marketplace API
 
 **Course:** Backend Development Fundamentals (Modules 1–7, Phase 1)  
-**Section:** 223 (S-016) | **Group:** LG-2  
+**Section:** 211 (S-016) | **Group:** LG-2  
 **Tag:** `v1-sqlite` (SQLite Phase 1)
 
 A clean, modular REST API where farmers list harvest lots, buyers place orders, and admins publish daily mandi reference prices.
@@ -136,6 +136,7 @@ All routes except `/api/health`, `/api/auth/register`, and `/api/auth/login` req
 | `GET` | `/api/orders/:id` | admin, owning farmer/buyer | Sadhu Jahnavi | Get single order (JOIN) |
 | `POST` | `/api/orders` | admin, buyer | Sadhu Jahnavi | Place order (server computes total & deducts lot stock) |
 | `PUT` | `/api/orders/:id` | admin, owning farmer/buyer | Sadhu Jahnavi | Update status (`cancelled` restores stock) |
+| `PATCH` | `/api/orders/:id/cancel` | admin, owning buyer | Sadhu Jahnavi | Cancel a `placed` order and restore lot stock |
 | `DELETE` | `/api/orders/:id` | admin, owning buyer | Sadhu Jahnavi | Delete non-completed order (`204`) |
 | `GET` | `/api/reference-prices` | admin, farmer, buyer | Sampath Uday Kumar | List daily reference prices (JOIN `produce_types`) |
 | `GET` | `/api/reference-prices/:id` | admin, farmer, buyer | Sampath Uday Kumar | Get single reference price (JOIN) |

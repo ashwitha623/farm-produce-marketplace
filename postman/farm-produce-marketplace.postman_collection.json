@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "Farm Produce Marketplace API (v1-sqlite)",
-    "description": "Section 223 (S-016) LG-2 - Backend Development Fundamentals Phase 1 collection with success and failure tests.",
+    "description": "Section 211 (S-016) LG-2 - Backend Development Fundamentals Phase 1 collection with success and failure tests.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [

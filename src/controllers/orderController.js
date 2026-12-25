@@ -3,14 +3,17 @@ const { get, all, run } = require('../config/db');
 const AppError = require('../utils/AppError');
 const { sendSuccess } = require('../utils/response');
 
+const ORDER_STATUSES = ['placed', 'confirmed', 'completed', 'cancelled'];
+
 // Create a new order
 async function createOrder(req, res, next) {
   try {
-    const lotId = Number(req.body.lot_id);
+    const rawLotId = req.body.lotId !== undefined ? req.body.lotId : req.body.lot_id;
+    const lotId = Number(rawLotId);
     const quantity = Number(req.body.quantity);
 
     if (!Number.isInteger(lotId) || lotId <= 0) {
-      throw new AppError('Valid lot_id is required.', 400);
+      throw new AppError('Valid lotId is required.', 400);
     }
 
     if (!Number.isFinite(quantity) || quantity <= 0) {
@@ -150,7 +153,7 @@ async function getOrderById(req, res, next) {
       order.farmer_user_id === req.user.id;
 
     if (!isAdmin && !isBuyer && !isFarmer) {
-      throw new AppError('You cannot cancel another buyer order.', 403);
+      throw new AppError('You do not have permission to view this order.', 403);
     }
 
     return sendSuccess(res, 200, 'Order retrieved successfully.', order);
@@ -177,7 +180,7 @@ async function cancelOrder(req, res, next) {
       throw new AppError('Order not found.', 404);
     }
 
-    if (order.buyer_id !== req.user.id) {
+    if (req.user.role !== 'admin' && order.buyer_id !== req.user.id) {
       throw new AppError('You cannot cancel another buyer’s order.', 403);
     }
 
@@ -187,8 +190,8 @@ async function cancelOrder(req, res, next) {
 
     const updated = await run(
       `UPDATE orders SET status = 'cancelled'
-       WHERE id = ? AND buyer_id = ? AND status = 'placed'`,
-      [orderId, req.user.id]
+       WHERE id = ? AND status = 'placed'`,
+      [orderId]
     );
 
     if (updated.changes !== 1) {
@@ -198,7 +201,7 @@ async function cancelOrder(req, res, next) {
     const restored = await run(
       `UPDATE lots
        SET quantity = quantity + ?,
-           status = 'available'
+           status = CASE WHEN status = 'sold_out' THEN 'available' ELSE status END
        WHERE id = ?`,
       [order.quantity, order.lot_id]
     );
@@ -220,9 +223,123 @@ async function cancelOrder(req, res, next) {
   }
 }
 
+// Update order status (role & ownership enforced)
+async function updateOrder(req, res, next) {
+  try {
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      throw new AppError('Invalid order ID.', 400);
+    }
+
+    const order = await get(
+      `SELECT o.*, f.user_id AS farmer_user_id
+       FROM orders o
+       JOIN lots l ON o.lot_id = l.id
+       JOIN farmers f ON l.farmer_id = f.id
+       WHERE o.id = ?`,
+      [orderId]
+    );
+    if (!order) {
+      throw new AppError('Order not found.', 404);
+    }
+
+    const { status } = req.body || {};
+    if (!ORDER_STATUSES.includes(status)) {
+      throw new AppError(`status must be one of: ${ORDER_STATUSES.join(', ')}.`, 400);
+    }
+
+    if (req.user.role === 'buyer') {
+      if (order.buyer_id !== req.user.id) {
+        throw new AppError('You can only update your own orders.', 403);
+      }
+      if (status !== 'cancelled' || order.status !== 'placed') {
+        throw new AppError('Buyers can only cancel orders that are in "placed" status.', 403);
+      }
+    } else if (req.user.role === 'farmer') {
+      if (order.farmer_user_id !== req.user.id) {
+        throw new AppError('You can only update orders for your own lots.', 403);
+      }
+      if (!['confirmed', 'completed', 'cancelled'].includes(status)) {
+        throw new AppError('Farmers can only set status to confirmed, completed, or cancelled.', 400);
+      }
+    }
+
+    if (order.status === 'cancelled' && status !== 'cancelled') {
+      throw new AppError('Cancelled orders cannot be reopened.', 409);
+    }
+
+    if (status === 'cancelled' && order.status !== 'cancelled') {
+      await run(
+        `UPDATE lots
+         SET quantity = quantity + ?,
+             status = CASE WHEN status = 'sold_out' THEN 'available' ELSE status END
+         WHERE id = ?`,
+        [order.quantity, order.lot_id]
+      );
+    }
+
+    await run('UPDATE orders SET status = ? WHERE id = ?', [status, orderId]);
+    const updatedOrder = await get(
+      `SELECT o.*, u.name AS buyer_name, p.name AS produce_name, f.farm_name
+       FROM orders o
+       JOIN users u ON o.buyer_id = u.id
+       JOIN lots l ON o.lot_id = l.id
+       JOIN farmers f ON l.farmer_id = f.id
+       JOIN produce_types p ON l.produce_type_id = p.id
+       WHERE o.id = ?`,
+      [orderId]
+    );
+
+    return sendSuccess(res, 200, 'Order updated successfully.', updatedOrder);
+  } catch (err) {
+    next(err);
+  }
+}
+
+// Delete an order (restores stock if still active)
+async function deleteOrder(req, res, next) {
+  try {
+    const orderId = Number(req.params.id);
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      throw new AppError('Invalid order ID.', 400);
+    }
+
+    const order = await get('SELECT * FROM orders WHERE id = ?', [orderId]);
+    if (!order) {
+      throw new AppError('Order not found.', 404);
+    }
+
+    if (req.user.role === 'buyer') {
+      if (order.buyer_id !== req.user.id) {
+        throw new AppError('You can only delete your own orders.', 403);
+      }
+      if (order.status === 'completed') {
+        throw new AppError('Completed orders cannot be deleted by buyers.', 409);
+      }
+    }
+
+    if (order.status !== 'cancelled' && order.status !== 'completed') {
+      await run(
+        `UPDATE lots
+         SET quantity = quantity + ?,
+             status = CASE WHEN status = 'sold_out' THEN 'available' ELSE status END
+         WHERE id = ?`,
+        [order.quantity, order.lot_id]
+      );
+    }
+
+    await run('DELETE FROM orders WHERE id = ?', [orderId]);
+    return res.status(204).send();
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   createOrder,
   getAllOrders,
   getOrderById,
-  cancelOrder
+  updateOrder,
+  cancelOrder,
+  deleteOrder
 };

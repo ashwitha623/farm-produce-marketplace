@@ -7,9 +7,11 @@ const router = express.Router();
 
 router.use(authenticate);
 
-router.post('/', authorize('buyer'), orderController.createOrder);
+router.post('/', authorize('admin', 'buyer'), orderController.createOrder);
 router.get('/', authorize('admin', 'farmer', 'buyer'), orderController.getAllOrders);
 router.get('/:id', authorize('admin', 'farmer', 'buyer'), orderController.getOrderById);
-router.patch('/:id/cancel', authorize('buyer'), orderController.cancelOrder);
+router.put('/:id', authorize('admin', 'farmer', 'buyer'), orderController.updateOrder);
+router.patch('/:id/cancel', authorize('admin', 'buyer'), orderController.cancelOrder);
+router.delete('/:id', authorize('admin', 'buyer'), orderController.deleteOrder);
 
 module.exports = router;
